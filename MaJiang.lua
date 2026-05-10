@@ -1,13 +1,69 @@
 --[[
-    MaJiang Addon - Professional Layout Version
-    功能：修复流局按钮消失、修复听牌提示渲染、上家手牌靠右/底对齐。
-    层级：最高层级 (FULLSCREEN_DIALOG)
+    MaJiang Addon - Turtle WoW 1.12 compatible version
+    功能：单机麻将小游戏，支持吃、碰、杠、胡、听牌提示。
+    兼容：避免 Lua 5.1 语法和新版客户端 API。
 ]]
 
 local ADDON_NAME = "MaJiang"
-local f = CreateFrame("Frame", "MahjongMainFrame", UIParent, "BackdropTemplate")
 
--- 1. 配置
+local getn = table.getn
+
+local SetFrameSize
+
+
+SetFrameSize = function(frame, width, height)
+    if frame.SetSize then
+        frame:SetSize(width, height)
+    else
+        frame:SetWidth(width)
+        frame:SetHeight(height)
+    end
+end
+
+local PlayAddonSound
+
+
+PlayAddonSound = function(path)
+    PlaySoundFile(path)
+end
+
+local SetTextScale
+
+SetTextScale = function(fontString, scale)
+    if fontString and fontString.SetScale then
+        fontString:SetScale(scale)
+    end
+end
+
+local DelayFrame = CreateFrame("Frame")
+local DelayTasks = {}
+DelayFrame:Hide()
+DelayFrame:SetScript("OnUpdate", function()
+    local now = GetTime()
+    for i = getn(DelayTasks), 1, -1 do
+        local task = DelayTasks[i]
+        if now >= task.time then
+            table.remove(DelayTasks, i)
+            task.func()
+        end
+    end
+    if getn(DelayTasks) == 0 then
+        DelayFrame:Hide()
+    end
+end)
+
+local After
+
+
+After = function(seconds, func)
+    table.insert(DelayTasks, { time = GetTime() + seconds, func = func })
+    DelayFrame:Show()
+end
+
+local f = CreateFrame("Frame", "MahjongMainFrame", UIParent)
+
+
+-- 牌面文字与颜色
 local TYPE_NAMES = { W = "万", T = "筒", S = "条", F = "" }
 local WIND_MAP = { "东", "南", "西", "北", "中", "发", "白" }
 local CARD_COLORS = {
@@ -26,59 +82,71 @@ local WIND_COLORS = {
     [4] = "|cff000000", -- 北
 }
 
--- 2. 状态
+
+-- 游戏状态
 local deck, players, turn, lastDiscard = {}, {}, 0, nil
 local gameState = "IDLE"
 local revealWinnerHand = {}
--- 是否遮住 AI 手牌，设为 false 可直接显示 AI 的牌
+local ShowActions, ClearActions, EvaluateTurn, DrawTile
+local roleNames = {"我", "下家", "对家", "上家"}
+local actionText = { Hu = "胡", Kong = "杠", Pong = "碰", Chow = "吃" }
+
 local COVER_AI_HAND = true
 
--- 3. 核心工具与排序
-local function SortHand(hand)
+
+-- 手牌排序：万、筒、条、字牌
+local SortHand
+
+SortHand = function(hand)
     local lastTile = nil
-    if #hand % 3 == 2 then
+    if math.mod(getn(hand), 3) == 2 then
         lastTile = table.remove(hand)
     end
-    
+
     local priority = { W = 1, T = 2, S = 3, F = 4 }
     table.sort(hand, function(a, b)
-        local valA, typeA = tonumber(a:sub(1, 1)), a:sub(2, 2)
-        local valB, typeB = tonumber(b:sub(1, 1)), b:sub(2, 2)
+        local valA, typeA = tonumber(string.sub(a, 1, 1)), string.sub(a, 2, 2)
+        local valB, typeB = tonumber(string.sub(b, 1, 1)), string.sub(b, 2, 2)
         if typeA ~= typeB then return priority[typeA] < priority[typeB] end
         return valA < valB
     end)
-    
+
     if lastTile then
         table.insert(hand, lastTile)
     end
 end
 
-local function PlayMahjongSound()
-    PlaySoundFile("Interface\\AddOns\\MaJiang\\sound.ogg", "Master")
+local PlayMahjongSound
+
+
+PlayMahjongSound = function()
+    PlayAddonSound("Interface\\AddOns\\MaJiang\\sound.ogg")
 end
 
--- 4. 胡牌算法
-local function CheckMeld(h)
-    if #h == 0 then return true end
+
+local CheckMeld
+
+CheckMeld = function(h)
+    if getn(h) == 0 then return true end
     local first = h[1]
-    
+
     if h[2] == first and h[3] == first then
         local nh = {}
-        for k=4, #h do table.insert(nh, h[k]) end
+        for k=4, getn(h) do table.insert(nh, h[k]) end
         if CheckMeld(nh) then return true end
     end
-    
-    local val = tonumber(first:sub(1,1))
-    local cls = first:sub(2,2)
+
+    local val = tonumber(string.sub(first, 1,1))
+    local cls = string.sub(first, 2,2)
     if cls ~= 'F' then
         local idx2, idx3
-        for k=2, #h do
+        for k=2, getn(h) do
             if not idx2 and h[k] == (val+1)..cls then idx2 = k
             elseif not idx3 and h[k] == (val+2)..cls then idx3 = k end
         end
         if idx2 and idx3 then
             local nh = {}
-            for k=2, #h do
+            for k=2, getn(h) do
                 if k ~= idx2 and k ~= idx3 then table.insert(nh, h[k]) end
             end
             if CheckMeld(nh) then return true end
@@ -87,8 +155,11 @@ local function CheckMeld(h)
     return false
 end
 
-local function IsSevenPairs(hand)
-    if #hand ~= 14 then return false end
+local IsSevenPairs
+
+
+IsSevenPairs = function(hand)
+    if getn(hand) ~= 14 then return false end
     local counts = {}
     for _, card in ipairs(hand) do
         counts[card] = (counts[card] or 0) + 1
@@ -105,8 +176,11 @@ local function IsSevenPairs(hand)
     return pairCount == 7
 end
 
-local function IsKokushi(hand)
-    if #hand ~= 14 then return false end
+local IsKokushi
+
+
+IsKokushi = function(hand)
+    if getn(hand) ~= 14 then return false end
     local terminals = {
         ["1W"] = true, ["9W"] = true,
         ["1T"] = true, ["9T"] = true,
@@ -134,28 +208,34 @@ local function IsKokushi(hand)
     return duplicate
 end
 
-local function IsWin(hand)
-    if #hand == 0 then return false end
-    if #hand % 3 ~= 2 then return false end
+local IsWin
+
+
+IsWin = function(hand)
+    if getn(hand) == 0 then return false end
+    if math.mod(getn(hand), 3) ~= 2 then return false end
     if IsSevenPairs(hand) or IsKokushi(hand) then return true end
-    
+
     local sorted = {unpack(hand)}
     table.sort(sorted)
 
-    for i=1, #sorted-1 do
+    for i=1, getn(sorted)-1 do
         if sorted[i] == sorted[i+1] then
             local nextHand = {}
-            for j=1, #sorted do
+            for j=1, getn(sorted) do
                 if j ~= i and j ~= i+1 then table.insert(nextHand, sorted[j]) end
             end
-            SortHand(nextHand) 
+            SortHand(nextHand)
             if CheckMeld(nextHand) then return true end
         end
     end
     return false
 end
 
-local function GetTingList(hand)
+local GetTingList
+
+
+GetTingList = function(hand)
     local ting = {}
     local allTiles = {}
     for _, t in ipairs({'W', 'T', 'S'}) do for i=1,9 do table.insert(allTiles, i..t) end end
@@ -170,7 +250,9 @@ local function GetTingList(hand)
     end
     return ting
 end
-local function CanKong(hand)
+local CanKong
+
+CanKong = function(hand)
     local counts = {}
     for _, card in ipairs(hand) do
         counts[card] = (counts[card] or 0) + 1
@@ -182,9 +264,13 @@ local function CanKong(hand)
     end
     return nil
 end
-local function CalculateSuitSetsTatsu(counts)
+local CalculateSuitSetsTatsu
+
+CalculateSuitSetsTatsu = function(counts)
     local bestValue = 0
-    local function dfs(i, value)
+    local dfs
+
+    dfs = function(i, value)
         while i <= 9 and counts[i] == 0 do i = i + 1 end
         if i > 9 then
             if value > bestValue then bestValue = value end
@@ -230,7 +316,10 @@ local function CalculateSuitSetsTatsu(counts)
     return bestValue
 end
 
-local function CalculateMaxSets(counts)
+local CalculateMaxSets
+
+
+CalculateMaxSets = function(counts)
     local total = 0
     for _, suit in ipairs({'W', 'T', 'S'}) do
         local suitCounts = {}
@@ -242,7 +331,7 @@ local function CalculateMaxSets(counts)
         local c = counts[card] or 0
         if c >= 3 then
             total = total + 2 * math.floor(c / 3)
-            c = c % 3
+            c = math.mod(c, 3)
         end
         if c >= 2 then
             total = total + 1
@@ -251,7 +340,10 @@ local function CalculateMaxSets(counts)
     return total
 end
 
-local function GetShanten(hand)
+local GetShanten
+
+
+GetShanten = function(hand)
     local counts = {}
     for _, card in ipairs(hand) do
         counts[card] = (counts[card] or 0) + 1
@@ -276,11 +368,14 @@ local function GetShanten(hand)
     return minShanten
 end
 
-local function GetTileKeepValue(card, hand)
+local GetTileKeepValue
+
+
+GetTileKeepValue = function(card, hand)
     local counts = {}
     for _, c in ipairs(hand) do counts[c] = (counts[c] or 0) + 1 end
-    local cls = card:sub(2, 2)
-    local val = tonumber(card:sub(1, 1))
+    local cls = string.sub(card, 2, 2)
+    local val = tonumber(string.sub(card, 1, 1))
 
     if cls == 'F' then
         local count = counts[card]
@@ -323,14 +418,17 @@ local function GetTileKeepValue(card, hand)
     return score
 end
 
-local function ChooseAIDiscard(hand)
+local ChooseAIDiscard
+
+
+ChooseAIDiscard = function(hand)
     local bestDiscard, bestShanten, bestTing, bestValue = nil, 99, -1, 999
     for idx, card in ipairs(hand) do
         local tempHand = {unpack(hand)}
         table.remove(tempHand, idx)
         local shanten = GetShanten(tempHand)
         local keepValue = GetTileKeepValue(card, hand)
-        local tingCount = #GetTingList(tempHand)
+        local tingCount = getn(GetTingList(tempHand))
         if shanten < bestShanten
             or (shanten == bestShanten and tingCount > bestTing)
             or (shanten == bestShanten and tingCount == bestTing and keepValue < bestValue) then
@@ -340,17 +438,22 @@ local function ChooseAIDiscard(hand)
             bestDiscard = card
         end
     end
-    return bestDiscard or hand[#hand]
+    return bestDiscard or hand[getn(hand)]
 end
 
-local function CanChow(hand, card)
-    local val = tonumber(card:sub(1, 1))
-    local cls = card:sub(2, 2)
+local CanChow
+
+
+CanChow = function(hand, card)
+    local val = tonumber(string.sub(card, 1, 1))
+    local cls = string.sub(card, 2, 2)
     if not val or cls == 'F' then return nil end
 
     local counts = {}
     for _, t in ipairs(hand) do counts[t] = (counts[t] or 0) + 1 end
-    local function hasTile(tile)
+    local hasTile
+
+    hasTile = function(tile)
         return counts[tile] and counts[tile] > 0
     end
 
@@ -367,12 +470,14 @@ local function CanChow(hand, card)
     return nil
 end
 
--- 5. 牌面渲染逻辑
-local function SetTileText(fontString, card, horizontal)
+
+local SetTileText
+
+SetTileText = function(fontString, card, horizontal)
     if not card then fontString:SetText("") return end
-    local val = tonumber(card:sub(1, 1))
-    local tileType = card:sub(2, 2)
-    
+    local val = tonumber(string.sub(card, 1, 1))
+    local tileType = string.sub(card, 2, 2)
+
     if tileType == 'F' then
         if val == 7 then fontString:SetText("")
         else
@@ -390,15 +495,18 @@ local function SetTileText(fontString, card, horizontal)
     end
 end
 
-local function CreateTileUI(parent, sizeX, sizeY, card, isHidden, isHighlight, highlightColor, isHorizontal)
-    local b = CreateFrame("Frame", nil, parent, "BackdropTemplate")
-    b:SetSize(sizeX, sizeY)
+local CreateTileUI
+
+
+CreateTileUI = function(parent, sizeX, sizeY, card, isHidden, isHighlight, highlightColor, isHorizontal)
+    local b = CreateFrame("Frame", nil, parent)
+    SetFrameSize(b, sizeX, sizeY)
     b:SetBackdrop({
         bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
         edgeFile = "Interface\\Buttons\\WHITE8X8",
         edgeSize = isHighlight and 2 or 1,
     })
-    
+
     if isHidden then
         b:SetBackdropColor(0.1, 0.4, 0.1, 1)
         b:SetBackdropBorderColor(0, 0, 0, 1)
@@ -407,16 +515,18 @@ local function CreateTileUI(parent, sizeX, sizeY, card, isHidden, isHighlight, h
         b:SetBackdropBorderColor(unpack(isHighlight and (highlightColor or {1, 0.8, 0, 1}) or {0, 0, 0, 1}))
         local t = b:CreateFontString(nil, "OVERLAY", sizeX > 25 and "GameFontNormal" or "GameFontNormalSmall")
         t:SetPoint("CENTER", 0, 0)
-        t:SetSpacing(-1)
+        if t.SetSpacing then t:SetSpacing(-1) end
         SetTileText(t, card, isHorizontal)
     end
     return b
 end
 
--- 听牌提示悬浮窗
-local function ShowTingTooltip(owner, tingList)
+
+local ShowTingTooltip
+
+ShowTingTooltip = function(owner, tingList)
     if not f.TingTip then
-        f.TingTip = CreateFrame("Frame", nil, f, "BackdropTemplate")
+        f.TingTip = CreateFrame("Frame", nil, f)
         f.TingTip:SetBackdrop({
             bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
             edgeFile = "Interface\\Buttons\\WHITE8X8",
@@ -425,58 +535,60 @@ local function ShowTingTooltip(owner, tingList)
         f.TingTip:SetBackdropColor(0, 0, 0, 0.95)
         f.TingTip:SetBackdropBorderColor(0.5, 0.5, 0.5, 1)
         f.TingTip:SetFrameStrata("TOOLTIP")
-        
+
         f.TingTip.text = f.TingTip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         f.TingTip.text:SetPoint("TOPLEFT", 10, 18)
-        f.TingTip.text:SetText("|cffffd100打出此张听牌:|r")
-        
+        f.TingTip.text:SetText("|cffffd100听牌:|r")
+
         f.TingTip.cont = CreateFrame("Frame", nil, f.TingTip)
         f.TingTip.cont:SetPoint("TOPLEFT", 10, -26)
-        f.TingTip.cont:SetSize(1, 1)
+        SetFrameSize(f.TingTip.cont, 1, 1)
     end
-    
+
     local tip = f.TingTip
     tip:SetPoint("BOTTOMLEFT", owner, "TOPLEFT", 0, 15)
-    
-    -- 清理旧图标
+
+
     if tip.tiles then
         for _, tile in ipairs(tip.tiles) do tile:Hide() end
     end
     tip.tiles = tip.tiles or {}
-    
-    -- 创建或重用图标
+
+
     for idx, card in ipairs(tingList) do
         if not tip.tiles[idx] then
             tip.tiles[idx] = CreateTileUI(tip.cont, 22, 32, card, false)
         else
             tip.tiles[idx]:Show()
-            local fs = tip.tiles[idx]:GetChildren() -- 获取内部生成的FontString
+            local fs = tip.tiles[idx]:GetChildren()
             for _, child in ipairs({tip.tiles[idx]:GetRegions()}) do
                 if child.SetText then SetTileText(child, card) end
             end
         end
         tip.tiles[idx]:SetPoint("LEFT", (idx-1)*25, 0)
     end
-    
-    local width = math.max(120, #tingList * 25 + 20)
-    tip:SetSize(width, 65)
+
+    local width = math.max(120, getn(tingList) * 25 + 20)
+    SetFrameSize(tip, width, 65)
     tip:Show()
 end
 
--- 6. 界面交互
-local function RefreshTable()
+
+local RefreshTable
+
+RefreshTable = function()
     f.StatusText:SetText(string.format("当前回合: %s", (players[turn] and players[turn].name or "待机")))
-    
+
     if gameState == "FINISHED" then
-        -- 按钮显示在 EvaluateTurn 或 DrawTile 中触发
-    elseif #deck > 0 then
-        f.WallText:SetText(string.format("|cffffd100牌墙剩余|r\n%d", #deck))
+
+    elseif getn(deck) > 0 then
+        f.WallText:SetText(string.format("|cffffd100牌墙剩余|r\n%d", getn(deck)))
         f.WallText:SetTextColor(1, 0.82, 0, 1)
-        f.WallText:SetScale(1)
+        SetTextScale(f.WallText, 1)
     else
         f.WallText:SetText("|cffff0000流  局|r")
-        f.WallText:SetScale(2)
-        f.StartBtn:Show() -- 流局时直接显示按钮
+        SetTextScale(f.WallText, 2)
+        f.StartBtn:Show()
     end
 
     for i = 1, 4 do
@@ -484,14 +596,14 @@ local function RefreshTable()
         local handCont = f.PlayerAreas[i].hand
         local discCont = f.PlayerAreas[i].discards
         local meldCont = f.PlayerAreas[i].melds
-        
+
         for _, child in ipairs({meldCont:GetChildren()}) do child:Hide() end
         local meldsGroups = {}
-        if #p.melds > 0 then
+        if getn(p.melds) > 0 then
             local j = 1
-            while j <= #p.melds do
+            while j <= getn(p.melds) do
                 local card = p.melds[j]
-                if j+3 <= #p.melds and p.melds[j+1] == card and p.melds[j+2] == card and p.melds[j+3] == card then
+                if j+3 <= getn(p.melds) and p.melds[j+1] == card and p.melds[j+2] == card and p.melds[j+3] == card then
                     table.insert(meldsGroups, {card, card, card, card}); j = j + 4
                 else
                     table.insert(meldsGroups, {p.melds[j], p.melds[j+1], p.melds[j+2]}); j = j + 3
@@ -520,130 +632,172 @@ local function RefreshTable()
         end
 
         for _, child in ipairs({handCont:GetChildren()}) do child:Hide() end
-        local handSize = #p.hand
+        local handSize = getn(p.hand)
         local player1TingMap = {}
-        if i == 1 and turn == 1 and handSize % 3 == 2 then
+        if i == 1 and turn == 1 and math.mod(handSize, 3) == 2 then
             for idx, card in ipairs(p.hand) do
                 local tempHand = {unpack(p.hand)}; table.remove(tempHand, idx); SortHand(tempHand)
                 local list = GetTingList(tempHand)
-                if #list > 0 then player1TingMap[idx] = list end
+                if getn(list) > 0 then player1TingMap[idx] = list end
             end
         end
 
         for idx, card in ipairs(p.hand) do
-            local isLastDraw = (idx == handSize and handSize % 3 == 2)
+            local tileIndex = idx
+            local tileCard = card
+            local tileTingList = player1TingMap[tileIndex]
+            local isLastDraw = (tileIndex == handSize and math.mod(handSize, 3) == 2)
             if i == 1 then
                 local hitbox = CreateFrame("Button", nil, handCont)
-                hitbox:SetSize(35, 55)
-                local baseX = (idx - 1) * 38 + (isLastDraw and 15 or 0)
+                SetFrameSize(hitbox, 35, 55)
+                local baseX = (tileIndex - 1) * 38 + (isLastDraw and 15 or 0)
                 hitbox:SetPoint("BOTTOMLEFT", baseX, 0)
-                local visual = CreateFrame("Frame", nil, hitbox, "BackdropTemplate")
-                visual:SetSize(35, 55); visual:SetPoint("BOTTOMLEFT", 0, 0)
+                local visual = CreateFrame("Frame", nil, hitbox)
+                SetFrameSize(visual, 35, 55); visual:SetPoint("BOTTOMLEFT", 0, 0)
                 visual:SetBackdrop({bgFile="Interface\\ChatFrame\\ChatFrameBackground", edgeFile="Interface\\Buttons\\WHITE8X8", edgeSize=isLastDraw and 2 or 1})
                 visual:SetBackdropColor(1,1,1,1); visual:SetBackdropBorderColor(unpack(isLastDraw and {1,0.8,0,1} or {0,0,0,1}))
                 local txt = visual:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-                txt:SetPoint("CENTER", 0, 0); txt:SetSpacing(-1); SetTileText(txt, card)
-                
-                if player1TingMap[idx] then
-                    local tingBox = CreateFrame("Frame", nil, visual, "BackdropTemplate")
-                    tingBox:SetSize(18, 18); tingBox:SetPoint("TOPRIGHT", 2, 2)
+                txt:SetPoint("CENTER", 0, 0); if txt.SetSpacing then txt:SetSpacing(-1) end; SetTileText(txt, tileCard)
+
+                if tileTingList then
+                    local tingBox = CreateFrame("Frame", nil, visual)
+                    SetFrameSize(tingBox, 18, 18); tingBox:SetPoint("TOPRIGHT", 2, 2)
                     tingBox:SetBackdrop({bgFile="Interface\\ChatFrame\\ChatFrameBackground", edgeFile="Interface\\Buttons\\WHITE8X8", edgeSize=1})
                     tingBox:SetBackdropColor(0,0,0,0.6); tingBox:SetBackdropBorderColor(0,1,0,1)
                     local tingIcon = tingBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
                     tingIcon:SetPoint("CENTER", 0, 0); tingIcon:SetText("|cff00ff00听|r")
                 end
-                
-                if gameState == "PLAYING" and turn == 1 and handSize % 3 == 2 then
-                    hitbox:SetScript("OnEnter", function() 
+
+                if gameState == "PLAYING" and turn == 1 and math.mod(handSize, 3) == 2 then
+                    hitbox:SetScript("OnEnter", function()
                         visual:SetPoint("BOTTOMLEFT", 0, 12)
-                        if player1TingMap[idx] then ShowTingTooltip(hitbox, player1TingMap[idx]) end 
+                        if tileTingList then ShowTingTooltip(hitbox, tileTingList) end
                     end)
-                    hitbox:SetScript("OnLeave", function() 
+                    hitbox:SetScript("OnLeave", function()
                         visual:SetPoint("BOTTOMLEFT", 0, 0)
-                        if f.TingTip then f.TingTip:Hide() end 
+                        if f.TingTip then f.TingTip:Hide() end
                     end)
-                    hitbox:SetScript("OnClick", function() 
+                    hitbox:SetScript("OnClick", function()
                         ClearActions()
                         if f.TingTip then f.TingTip:Hide() end
-                        local removed = table.remove(p.hand, idx); lastDiscard = removed; table.insert(p.discards, removed)
+                        local removed = table.remove(p.hand, tileIndex); lastDiscard = removed; table.insert(p.discards, removed)
                         PlayMahjongSound()
-                        SortHand(p.hand); gameState = "WAITING"; RefreshTable(); C_Timer.After(0.8, function() EvaluateTurn(1) end)
+                        SortHand(p.hand); gameState = "WAITING"; RefreshTable(); After(0.8, function() EvaluateTurn(1) end)
                     end)
                 else visual:SetAlpha(0.7); hitbox:EnableMouse(false) end
             elseif i == 3 then
                 local showCard = not COVER_AI_HAND or revealWinnerHand[i]
-                local tile = CreateTileUI(handCont, 22, 32, showCard and card or nil, not showCard, isLastDraw)
-                tile:SetPoint("TOPRIGHT", -((idx-1)*24 + (isLastDraw and 10 or 0)), 0)
+                local tile = CreateTileUI(handCont, 22, 32, showCard and tileCard or nil, not showCard, isLastDraw)
+                tile:SetPoint("TOPRIGHT", -((tileIndex-1)*24 + (isLastDraw and 10 or 0)), 0)
             elseif i == 2 then
-                -- 下家（右）：靠左对齐
                 local showCard = not COVER_AI_HAND or revealWinnerHand[i]
-                local tile = CreateTileUI(handCont, 32, 22, showCard and card or nil, not showCard, isLastDraw, nil, true)
-                tile:SetPoint("BOTTOMLEFT", 0, ((idx-1)*24 + (isLastDraw and 10 or 0)))
+                local tile = CreateTileUI(handCont, 32, 22, showCard and tileCard or nil, not showCard, isLastDraw, nil, true)
+                tile:SetPoint("BOTTOMLEFT", 0, ((tileIndex-1)*24 + (isLastDraw and 10 or 0)))
             elseif i == 4 then
-                -- 上家（左）：靠右对齐
                 local showCard = not COVER_AI_HAND or revealWinnerHand[i]
-                local tile = CreateTileUI(handCont, 32, 22, showCard and card or nil, not showCard, isLastDraw, nil, true)
-                tile:SetPoint("TOPRIGHT", 0, -(idx-1)*24 + (isLastDraw and -10 or 0))
+                local tile = CreateTileUI(handCont, 32, 22, showCard and tileCard or nil, not showCard, isLastDraw, nil, true)
+                tile:SetPoint("TOPRIGHT", 0, -(tileIndex-1)*24 + (isLastDraw and -10 or 0))
             end
         end
 
         for _, child in ipairs({discCont:GetChildren()}) do child:Hide() end
         for idx, card in ipairs(p.discards) do
-            local row, col = math.floor((idx-1) / 6), (idx-1) % 6
-            local isLatest = (idx == #p.discards and card == lastDiscard)
+            local row, col = math.floor((idx-1) / 6), math.mod((idx-1), 6)
+            local isLatest = (idx == getn(p.discards) and card == lastDiscard)
             local tile = CreateTileUI(discCont, 25, 38, card, false, isLatest, {1, 0.2, 0.2, 1})
             tile:SetPoint("TOPLEFT", col*27, -row*40)
         end
     end
 end
 
--- 7. 动作逻辑
-function ShowActions(actions, currentTurnSeat, isSelfDraw)
-    if not f.ActionPanel then 
+
+ShowActions = function(actions, currentTurnSeat, isSelfDraw)
+    if not f.ActionPanel then
         f.ActionPanel = CreateFrame("Frame", nil, f)
-        f.ActionPanel:SetSize(400, 50) 
+        SetFrameSize(f.ActionPanel, 400, 50)
     end
-    f.ActionPanel:SetPoint("BOTTOM", 0, 160) 
-    
+    f.ActionPanel:SetPoint("BOTTOM", 0, 160)
+
     local ap = f.ActionPanel; for _, child in ipairs({ap:GetChildren()}) do child:Hide() end; ap:Show()
-    PlaySoundFile("Interface\\AddOns\\MaJiang\\beep.ogg", "Master")
-    local x, sortedNames = 0, {"胡", "杠", "碰", "吃"}
+    PlayAddonSound("Interface\\AddOns\\MaJiang\\beep.ogg")
+    local x, sortedNames = 0, {"Hu", "Kong", "Pong", "Chow"}
     for _, name in ipairs(sortedNames) do
         if actions[name] then
-            local btn = CreateFrame("Button", nil, ap, "UIPanelButtonTemplate"); btn:SetSize(65, 35)
-            btn:SetText(name == "胡" and "|cffff0000" .. name .. "|r" or name)
-            btn:SetPoint("CENTER", x, 0); btn:SetScript("OnClick", function() ClearActions(); actions[name]() end)
+            local actionName = name
+            local actionFunc = actions[actionName]
+            local btn = CreateFrame("Button", nil, ap)
+            SetFrameSize(btn, 65, 35)
+            btn:SetPoint("CENTER", ap, "CENTER", x, 0)
+            btn:SetBackdrop({
+                bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+                edgeFile = "Interface\\Buttons\\WHITE8X8",
+                edgeSize = 1,
+            })
+            btn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+            btn:SetBackdropBorderColor(1, 0.82, 0, 1)
+            btn.text = btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            btn.text:SetPoint("CENTER", btn, "CENTER", 0, 0)
+            local label = actionText[actionName] or actionName
+            btn.text:SetText(actionName == "Hu" and "|cffff0000" .. label .. "|r" or label)
+            btn:EnableMouse(true)
+            btn:SetScript("OnMouseDown", function() btn:SetBackdropColor(0.28, 0.22, 0.08, 1) end)
+            btn:SetScript("OnMouseUp", function()
+                btn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+                ClearActions()
+                actionFunc()
+            end)
             x = x + 75
         end
     end
-    local pass = CreateFrame("Button", nil, ap, "UIPanelButtonTemplate"); pass:SetSize(65, 35); pass:SetText("|cffffd100过|r")
-    pass:SetPoint("CENTER", x, 0); pass:SetScript("OnClick", function() ClearActions(); if not isSelfDraw then DrawTile((currentTurnSeat % 4) + 1) end end)
+    local passSeat = currentTurnSeat
+    local pass = CreateFrame("Button", nil, ap)
+    SetFrameSize(pass, 65, 35)
+    pass:SetPoint("CENTER", ap, "CENTER", x, 0)
+    pass:SetBackdrop({
+        bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
+        edgeSize = 1,
+    })
+    pass:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+    pass:SetBackdropBorderColor(1, 0.82, 0, 1)
+    pass.text = pass:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pass.text:SetPoint("CENTER", pass, "CENTER", 0, 0)
+    pass.text:SetText("|cffffd100过|r")
+    pass:EnableMouse(true)
+    pass:SetScript("OnMouseDown", function() pass:SetBackdropColor(0.28, 0.22, 0.08, 1) end)
+    pass:SetScript("OnMouseUp", function()
+        pass:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+        ClearActions()
+        if not isSelfDraw then DrawTile((math.mod(passSeat, 4)) + 1) end
+    end)
 end
 
-function ClearActions() if f.ActionPanel then f.ActionPanel:Hide() end end
+ClearActions = function() if f.ActionPanel then f.ActionPanel:Hide() end end
 
--- 8. 游戏流程
-function EvaluateTurn(fromSeat)
-    local nextSeat = (fromSeat % 4) + 1
-    local function getCount(seat, card) local c = 0; for _,h in ipairs(players[seat].hand) do if h == card then c = c + 1 end end return c end
+
+EvaluateTurn = function(fromSeat)
+    local nextSeat = (math.mod(fromSeat, 4)) + 1
+    local getCount
+
+    getCount = function(seat, card) local c = 0; for _,h in ipairs(players[seat].hand) do if h == card then c = c + 1 end end return c end
     for s = 1, 4 do
         if s ~= fromSeat then
             local p = players[s]; local winHand = {unpack(p.hand)}; table.insert(winHand, lastDiscard)
             if IsWin(winHand) then
                 gameState = "FINISHED"
                 if s == 1 then
-                    ShowActions({["胡"] = function()
+                    ShowActions({["Hu"] = function()
                         f.WallText:SetText("|cffff0000胡  了 !|r")
-                        f.WallText:SetScale(2)
+                        SetTextScale(f.WallText, 2)
                         RefreshTable()
-                        C_Timer.After(1, function() f.StartBtn:Show() end)
+                        After(1, function() f.StartBtn:Show() end)
                     end}, fromSeat, false)
                 else
                     revealWinnerHand[s] = true
                     f.WallText:SetText("|cffff0000" .. p.name .. " 胡了!|r")
-                    f.WallText:SetScale(2)
+                    SetTextScale(f.WallText, 2)
                     RefreshTable()
-                    C_Timer.After(1, function() f.StartBtn:Show() end)
+                    After(1, function() f.StartBtn:Show() end)
                 end
                 return
             end
@@ -651,12 +805,12 @@ function EvaluateTurn(fromSeat)
             local chowTiles = (nextSeat == s) and CanChow(p.hand, lastDiscard)
             if s == 1 then
                 local acts = {}
-                if count == 3 then acts["杠"] = function() table.remove(players[fromSeat].discards); for j=1,3 do for k,v in ipairs(p.hand) do if v==lastDiscard then table.remove(p.hand, k) break end end end; for j=1,4 do table.insert(p.melds, lastDiscard) end; PlayMahjongSound(); DrawTile(1) end end
+                if count == 3 then acts["Kong"] = function() table.remove(players[fromSeat].discards); for j=1,3 do for k,v in ipairs(p.hand) do if v==lastDiscard then table.remove(p.hand, k) break end end end; for j=1,4 do table.insert(p.melds, lastDiscard) end; PlayMahjongSound(); DrawTile(1) end end
                 if count >= 2 then
-                    acts["碰"] = function() table.remove(players[fromSeat].discards); for j=1,2 do for k,v in ipairs(p.hand) do if v==lastDiscard then table.remove(p.hand, k) break end end end; for j=1,3 do table.insert(p.melds, lastDiscard) end; PlayMahjongSound(); turn=1; gameState="PLAYING"; SortHand(p.hand); RefreshTable() end
+                    acts["Pong"] = function() table.remove(players[fromSeat].discards); for j=1,2 do for k,v in ipairs(p.hand) do if v==lastDiscard then table.remove(p.hand, k) break end end end; for j=1,3 do table.insert(p.melds, lastDiscard) end; PlayMahjongSound(); turn=1; gameState="PLAYING"; SortHand(p.hand); RefreshTable() end
                 end
                 if chowTiles then
-                    acts["吃"] = function()
+                    acts["Chow"] = function()
                         table.remove(players[fromSeat].discards)
                         for _, tile in ipairs(chowTiles) do
                             if tile ~= lastDiscard then
@@ -676,7 +830,7 @@ function EvaluateTurn(fromSeat)
                 for j=1, (isGang and 4 or 3) do table.insert(p.melds, lastDiscard) end
                 PlayMahjongSound()
                 turn = s; gameState = "PLAYING"; SortHand(p.hand); RefreshTable()
-                if isGang then DrawTile(s) else C_Timer.After(1.2, function() if gameState ~= "PLAYING" then return end; local disc = table.remove(p.hand, #p.hand); lastDiscard = disc; table.insert(p.discards, disc); PlayMahjongSound(); SortHand(p.hand); RefreshTable(); C_Timer.After(0.8, function() EvaluateTurn(s) end) end) end
+                if isGang then DrawTile(s) else After(1.2, function() if gameState ~= "PLAYING" then return end; local disc = table.remove(p.hand, getn(p.hand)); lastDiscard = disc; table.insert(p.discards, disc); PlayMahjongSound(); SortHand(p.hand); RefreshTable(); After(0.8, function() EvaluateTurn(s) end) end) end
                 return
             end
         end
@@ -684,30 +838,30 @@ function EvaluateTurn(fromSeat)
     DrawTile(nextSeat)
 end
 
-function DrawTile(seat)
-    if #deck == 0 then 
+DrawTile = function(seat)
+    if getn(deck) == 0 then
         gameState = "FINISHED"
         f.WallText:SetText("|cffff0000流  局|r")
         RefreshTable()
-        f.StartBtn:Show() -- 核心修复：流局显示按钮
-        return 
+        f.StartBtn:Show()
+        return
     end
     local tile = table.remove(deck, 1); table.insert(players[seat].hand, tile)
     turn = seat; gameState = "PLAYING"; RefreshTable()
     if seat == 1 then
         local actions = {}
         if IsWin(players[1].hand) then
-            actions["胡"] = function()
+            actions["Hu"] = function()
                 gameState = "FINISHED"
                 f.WallText:SetText("|cffff0000自  摸 !|r")
-                f.WallText:SetScale(2)
+                SetTextScale(f.WallText, 2)
                 RefreshTable()
-                C_Timer.After(1, function() f.StartBtn:Show() end)
+                After(1, function() f.StartBtn:Show() end)
             end
         end
         local kongCard = CanKong(players[1].hand)
         if kongCard then
-            actions["杠"] = function()
+            actions["Kong"] = function()
                 for i = 1, 4 do
                     for j, v in ipairs(players[1].hand) do
                         if v == kongCard then
@@ -729,15 +883,15 @@ function DrawTile(seat)
         end
     end
     if seat ~= 1 then
-        C_Timer.After(1.2, function()
+        After(1.2, function()
             if gameState ~= "PLAYING" then return end
             if IsWin(players[seat].hand) then
                 gameState = "FINISHED"
                 revealWinnerHand[seat] = true
                 f.WallText:SetText("|cffff0000" .. players[seat].name .. " 自摸!|r")
-                f.WallText:SetScale(2)
+                SetTextScale(f.WallText, 2)
                 RefreshTable()
-                C_Timer.After(1, function() f.StartBtn:Show() end)
+                After(1, function() f.StartBtn:Show() end)
                 return
             end
             local kongCard = CanKong(players[seat].hand)
@@ -769,49 +923,45 @@ function DrawTile(seat)
             PlayMahjongSound()
             SortHand(players[seat].hand)
             RefreshTable()
-            C_Timer.After(0.8, function() EvaluateTurn(seat) end)
+            After(0.8, function() EvaluateTurn(seat) end)
         end)
     end
 end
 
--- 9. UI 布局
-f:SetSize(950, 850); f:SetPoint("CENTER"); f:SetFrameStrata("FULLSCREEN_DIALOG")
+
+-- 主窗口
+SetFrameSize(f, 950, 850); f:SetPoint("CENTER", UIParent, "CENTER", 0, 0); f:SetFrameStrata("DIALOG")
 f:SetBackdrop({bgFile="Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile="Interface\\DialogFrame\\UI-DialogBox-Border", tile=true, tileSize=32, edgeSize=32, insets={left=8,right=8,top=8,bottom=8}})
-f:EnableMouse(true); f:SetMovable(true); f:RegisterForDrag("LeftButton"); f:SetScript("OnDragStart", f.StartMoving); f:SetScript("OnDragStop", f.StopMovingOrSizing); f:Hide()
+f:EnableMouse(true); f:SetMovable(true); f:RegisterForDrag("LeftButton"); f:SetScript("OnDragStart", function() if IsAltKeyDown() then f:StartMoving() end end); f:SetScript("OnDragStop", function() f:StopMovingOrSizing() end); f:Hide()
 f.StatusText = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge"); f.StatusText:SetPoint("TOP", 0, -20)
-f.WallText = f:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge"); f.WallText:SetPoint("CENTER", 0, 0)
-
--- 关闭按钮
-f.CloseBtn = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-f.CloseBtn:SetPoint("TOPRIGHT", -5, -5)
-f.CloseBtn:SetScript("OnClick", function() f:Hide() end)
-
-f.PlayerAreas = {}
-local layouts = {
-    [1] = {x=0, y=40, align="BOTTOM", w=550, h=80, dPos={"BOTTOMLEFT", 190, 160}, mPos={"BOTTOMLEFT", 460, 5}},
-    [2] = {x=-40, y=40, align="RIGHT", w=100, h=400, dPos={"TOPRIGHT", -150, -120}, mPos={"TOPLEFT", 20, 50}},
-    [3] = {x=0, y=-90, align="TOP", w=400, h=60, dPos={"TOPLEFT", 120, -130}, mPos={"TOPRIGHT", -410, -5}},
-    [4] = {x=40, y=0, align="LEFT", w=100, h=400, dPos={"TOPLEFT", 150, -120}, mPos={"BOTTOMLEFT", 20, 50}}
-}
-local roleNames = {"我", "下家", "对家", "上家"}
-for i=1,4 do
-    local area = CreateFrame("Frame", nil, f)
-    area:SetSize(layouts[i].w, layouts[i].h)
-    area:SetPoint(layouts[i].align, layouts[i].x, layouts[i].y)
-    local name = area:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    name:SetPoint("CENTER", 0, (i==1 or i==3) and 40 or 60); name:SetText(roleNames[i])
-    local disc = CreateFrame("Frame", nil, area); disc:SetSize(170, 150); disc:SetPoint(unpack(layouts[i].dPos)); area.discards = disc
-    local hand = CreateFrame("Frame", nil, area); hand:SetSize(layouts[i].w, layouts[i].h); hand:SetPoint("CENTER"); area.hand = hand
-    local melds = CreateFrame("Frame", nil, area); melds:SetSize(120, 300); melds:SetPoint(unpack(layouts[i].mPos)); area.melds = melds
-    f.PlayerAreas[i] = area
-end
-
-f.StartBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); f.StartBtn:SetSize(140, 40); f.StartBtn:SetPoint("CENTER", 0, -60); f.StartBtn:SetText("开始新游戏")
-f.StartBtn:SetScript("OnClick", function()
-    f.StartBtn:Hide(); f.WallText:SetScale(1); f.WallText:SetText(""); deck = {}
+f.WallText = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge"); f.WallText:SetPoint("CENTER", 0, 0)
+-- 开始按钮：自绘按钮，避免旧客户端模板/OnClick 兼容问题
+f.StartBtn = CreateFrame("Button", nil, f)
+SetFrameSize(f.StartBtn, 140, 40)
+f.StartBtn:SetPoint("CENTER", f, "CENTER", 0, -60)
+f.StartBtn:SetBackdrop({
+    bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+    edgeFile = "Interface\\Buttons\\WHITE8X8",
+    edgeSize = 1,
+})
+f.StartBtn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+f.StartBtn:SetBackdropBorderColor(1, 0.82, 0, 1)
+f.StartBtn.text = f.StartBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+f.StartBtn.text:SetPoint("CENTER", f.StartBtn, "CENTER", 0, 0)
+f.StartBtn.text:SetText("开始新游戏")
+f.StartBtn:SetFrameStrata("DIALOG")
+f.StartBtn:SetFrameLevel(f:GetFrameLevel() + 20)
+f.StartBtn:EnableMouse(true)
+f.StartBtn:RegisterForClicks("LeftButtonUp")
+f.StartBtn:SetScript("OnMouseDown", function()
+    f.StartBtn:SetBackdropColor(0.28, 0.22, 0.08, 1)
+end)
+f.StartBtn:SetScript("OnMouseUp", function()
+    f.StartBtn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+    f.StartBtn:Hide(); SetTextScale(f.WallText, 1); f.WallText:SetText(""); deck = {}
     for _, t in ipairs({'W', 'T', 'S'}) do for i=1,9 do for j=1,4 do table.insert(deck, i..t) end end end
     for i=1,7 do for j=1,4 do table.insert(deck, i.."F") end end
-    for i=#deck, 2, -1 do local j=math.random(i); deck[i], deck[j] = deck[j], deck[i] end
+    for i=getn(deck), 2, -1 do local j=math.random(i); deck[i], deck[j] = deck[j], deck[i] end
     players = {}
     revealWinnerHand = {}
     for i=1,4 do
@@ -822,4 +972,59 @@ f.StartBtn:SetScript("OnClick", function()
     DrawTile(1)
 end)
 
-SLASH_MAHJONG1 = "/mj"; SlashCmdList["MAHJONG"] = function() if f:IsShown() then f:Hide() else f:Show() end end
+-- 关闭按钮：自绘按钮，避免 UIPanelCloseButton 模板兼容问题
+f.CloseBtn = CreateFrame("Button", nil, f)
+SetFrameSize(f.CloseBtn, 24, 24)
+f.CloseBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -14)
+f.CloseBtn:SetBackdrop({
+    bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+    edgeFile = "Interface\\Buttons\\WHITE8X8",
+    edgeSize = 1,
+})
+f.CloseBtn:SetBackdropColor(0.18, 0.05, 0.05, 0.95)
+f.CloseBtn:SetBackdropBorderColor(1, 0.2, 0.2, 1)
+f.CloseBtn.text = f.CloseBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+f.CloseBtn.text:SetPoint("CENTER", f.CloseBtn, "CENTER", 0, 0)
+f.CloseBtn.text:SetText("X")
+f.CloseBtn:EnableMouse(true)
+f.CloseBtn:SetScript("OnMouseUp", function() f:Hide() end)
+
+-- 玩家区域
+f.PlayerAreas = {}
+local layouts = {
+    [1] = {x=0, y=40, align="BOTTOM", w=550, h=80, dPos={"BOTTOMLEFT", 190, 160}, mPos={"BOTTOMLEFT", 460, 5}},
+    [2] = {x=-40, y=40, align="RIGHT", w=100, h=400, dPos={"TOPRIGHT", -150, -120}, mPos={"TOPLEFT", 20, 50}},
+    [3] = {x=0, y=-90, align="TOP", w=400, h=60, dPos={"TOPLEFT", 120, -130}, mPos={"TOPRIGHT", -410, -5}},
+    [4] = {x=40, y=0, align="LEFT", w=100, h=400, dPos={"TOPLEFT", 150, -120}, mPos={"BOTTOMLEFT", 20, 50}}
+}
+for i=1,4 do
+    local area = CreateFrame("Frame", nil, f)
+    SetFrameSize(area, layouts[i].w, layouts[i].h)
+    area:SetPoint(layouts[i].align, f, layouts[i].align, layouts[i].x, layouts[i].y)
+    local name = area:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    name:SetPoint("CENTER", area, "CENTER", 0, (i==1 or i==3) and 40 or 60)
+    name:SetText(roleNames[i])
+    local disc = CreateFrame("Frame", nil, area)
+    SetFrameSize(disc, 170, 150)
+    disc:SetPoint(layouts[i].dPos[1], area, layouts[i].dPos[1], layouts[i].dPos[2], layouts[i].dPos[3])
+    area.discards = disc
+    local hand = CreateFrame("Frame", nil, area)
+    SetFrameSize(hand, layouts[i].w, layouts[i].h)
+    hand:SetPoint("CENTER", area, "CENTER", 0, 0)
+    area.hand = hand
+    local melds = CreateFrame("Frame", nil, area)
+    SetFrameSize(melds, 120, 300)
+    melds:SetPoint(layouts[i].mPos[1], area, layouts[i].mPos[1], layouts[i].mPos[2], layouts[i].mPos[3])
+    area.melds = melds
+    f.PlayerAreas[i] = area
+end
+
+SLASH_MAHJONG1 = "/mj"
+SLASH_MAHJONG2 = "/majiang"
+SlashCmdList["MAHJONG"] = function()
+    if f:IsShown() then
+        f:Hide()
+    else
+        f:Show()
+    end
+end

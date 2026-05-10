@@ -1,9 +1,7 @@
-
-
-## Interface: 120005
+## Interface: 11200
 ## Title: MaJiang麻将
 ## Notes: MaJiang麻将
-## Author: 神秘地瓜
-## Version: 0.1
+## Author: Shenmi Digua
+## Version: 0.1-turtle
 
 MaJiang.lua
