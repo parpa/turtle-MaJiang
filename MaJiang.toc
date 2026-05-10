@@ -1,0 +1,9 @@
+
+
+## Interface: 120005
+## Title: MaJiang麻将
+## Notes: MaJiang麻将
+## Author: 神秘地瓜
+## Version: 0.1
+
+MaJiang.lua
