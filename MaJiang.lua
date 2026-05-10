@@ -560,7 +560,6 @@ ShowTingTooltip = function(owner, tingList)
             tip.tiles[idx] = CreateTileUI(tip.cont, 22, 32, card, false)
         else
             tip.tiles[idx]:Show()
-            local fs = tip.tiles[idx]:GetChildren()
             for _, child in ipairs({tip.tiles[idx]:GetRegions()}) do
                 if child.SetText then SetTileText(child, card) end
             end
@@ -743,8 +742,11 @@ ShowActions = function(actions, currentTurnSeat, isSelfDraw)
             btn:SetScript("OnMouseDown", function() btn:SetBackdropColor(0.28, 0.22, 0.08, 1) end)
             btn:SetScript("OnMouseUp", function()
                 btn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
-                ClearActions()
-                actionFunc()
+                btn:EnableMouse(false)
+                After(0.01, function()
+                    ClearActions()
+                    actionFunc()
+                end)
             end)
             x = x + 75
         end
@@ -767,12 +769,24 @@ ShowActions = function(actions, currentTurnSeat, isSelfDraw)
     pass:SetScript("OnMouseDown", function() pass:SetBackdropColor(0.28, 0.22, 0.08, 1) end)
     pass:SetScript("OnMouseUp", function()
         pass:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
-        ClearActions()
-        if not isSelfDraw then DrawTile((math.mod(passSeat, 4)) + 1) end
+        pass:EnableMouse(false)
+        After(0.01, function()
+            ClearActions()
+            if not isSelfDraw then DrawTile((math.mod(passSeat, 4)) + 1) end
+        end)
     end)
 end
 
-ClearActions = function() if f.ActionPanel then f.ActionPanel:Hide() end end
+ClearActions = function()
+    if not f.ActionPanel then return end
+    for _, child in ipairs({f.ActionPanel:GetChildren()}) do
+        child:EnableMouse(false)
+        child:SetScript("OnMouseDown", nil)
+        child:SetScript("OnMouseUp", nil)
+        child:Hide()
+    end
+    f.ActionPanel:Hide()
+end
 
 
 EvaluateTurn = function(fromSeat)
