@@ -84,7 +84,7 @@ local WIND_COLORS = {
 
 
 -- 游戏状态
-local deck, players, turn, lastDiscard = {}, {}, 0, nil
+local deck, players, turn, lastDiscard, lastDiscardSeat = {}, {}, 0, nil, nil
 local gameState = "IDLE"
 local revealWinnerHand = {}
 local ShowActions, ClearActions, EvaluateTurn, DrawTile
@@ -498,8 +498,9 @@ end
 local CreateTileUI
 
 
-CreateTileUI = function(parent, sizeX, sizeY, card, isHidden, isHighlight, highlightColor, isHorizontal)
-    local b = CreateFrame("Frame", nil, parent)
+local UpdateTileUI
+
+UpdateTileUI = function(b, sizeX, sizeY, card, isHidden, isHighlight, highlightColor, isHorizontal)
     SetFrameSize(b, sizeX, sizeY)
     b:SetBackdrop({
         bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
@@ -510,15 +511,100 @@ CreateTileUI = function(parent, sizeX, sizeY, card, isHidden, isHighlight, highl
     if isHidden then
         b:SetBackdropColor(0.1, 0.4, 0.1, 1)
         b:SetBackdropBorderColor(0, 0, 0, 1)
+        if b.tileText then b.tileText:Hide() end
     else
         b:SetBackdropColor(1, 1, 1, 1)
         b:SetBackdropBorderColor(unpack(isHighlight and (highlightColor or {1, 0.8, 0, 1}) or {0, 0, 0, 1}))
-        local t = b:CreateFontString(nil, "OVERLAY", sizeX > 25 and "GameFontNormal" or "GameFontNormalSmall")
-        t:SetPoint("CENTER", 0, 0)
-        if t.SetSpacing then t:SetSpacing(-1) end
-        SetTileText(t, card, isHorizontal)
+        if not b.tileText then
+            b.tileText = b:CreateFontString(nil, "OVERLAY", sizeX > 25 and "GameFontNormal" or "GameFontNormalSmall")
+            b.tileText:SetPoint("CENTER", 0, 0)
+            if b.tileText.SetSpacing then b.tileText:SetSpacing(-1) end
+        end
+        b.tileText:Show()
+        SetTileText(b.tileText, card, isHorizontal)
     end
     return b
+end
+
+
+CreateTileUI = function(parent, sizeX, sizeY, card, isHidden, isHighlight, highlightColor, isHorizontal)
+    local b = CreateFrame("Frame", nil, parent)
+    return UpdateTileUI(b, sizeX, sizeY, card, isHidden, isHighlight, highlightColor, isHorizontal)
+end
+
+
+local AcquireTileUI
+
+AcquireTileUI = function(parent, poolName, index, sizeX, sizeY, card, isHidden, isHighlight, highlightColor, isHorizontal)
+    parent.tilePools = parent.tilePools or {}
+    parent.tilePools[poolName] = parent.tilePools[poolName] or {}
+    local pool = parent.tilePools[poolName]
+    if not pool[index] then
+        pool[index] = CreateTileUI(parent, sizeX, sizeY, card, isHidden, isHighlight, highlightColor, isHorizontal)
+    else
+        UpdateTileUI(pool[index], sizeX, sizeY, card, isHidden, isHighlight, highlightColor, isHorizontal)
+    end
+    if pool[index].ClearAllPoints then pool[index]:ClearAllPoints() end
+    pool[index]:Show()
+    return pool[index]
+end
+
+
+local HideTilePool
+
+HideTilePool = function(parent, poolName, startIndex)
+    if not parent.tilePools or not parent.tilePools[poolName] then return end
+    for idx = startIndex, getn(parent.tilePools[poolName]) do
+        parent.tilePools[poolName][idx]:Hide()
+    end
+end
+
+
+local AcquireHandTile
+
+AcquireHandTile = function(parent, index)
+    parent.handTiles = parent.handTiles or {}
+    if parent.handTiles[index] then return parent.handTiles[index] end
+
+    local hitbox = CreateFrame("Button", nil, parent)
+    local visual = CreateFrame("Frame", nil, hitbox)
+    visual:SetPoint("BOTTOMLEFT", 0, 0)
+    visual:SetBackdrop({bgFile="Interface\\ChatFrame\\ChatFrameBackground", edgeFile="Interface\\Buttons\\WHITE8X8", edgeSize=1})
+    local txt = visual:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    txt:SetPoint("CENTER", 0, 0)
+    if txt.SetSpacing then txt:SetSpacing(-1) end
+
+    local tingBox = CreateFrame("Frame", nil, visual)
+    SetFrameSize(tingBox, 18, 18)
+    tingBox:SetPoint("TOPRIGHT", 2, 2)
+    tingBox:SetBackdrop({bgFile="Interface\\ChatFrame\\ChatFrameBackground", edgeFile="Interface\\Buttons\\WHITE8X8", edgeSize=1})
+    tingBox:SetBackdropColor(0,0,0,0.6)
+    tingBox:SetBackdropBorderColor(0,1,0,1)
+    local tingIcon = tingBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    tingIcon:SetPoint("CENTER", 0, 0)
+    tingIcon:SetText("|cff00ff00听|r")
+    tingBox:Hide()
+
+    hitbox.visual = visual
+    hitbox.tileText = txt
+    hitbox.tingBox = tingBox
+    parent.handTiles[index] = hitbox
+    return hitbox
+end
+
+
+local HideHandTiles
+
+HideHandTiles = function(parent, startIndex)
+    if not parent.handTiles then return end
+    for idx = startIndex, getn(parent.handTiles) do
+        local tile = parent.handTiles[idx]
+        tile:EnableMouse(false)
+        tile:SetScript("OnEnter", nil)
+        tile:SetScript("OnLeave", nil)
+        tile:SetScript("OnClick", nil)
+        tile:Hide()
+    end
 end
 
 
@@ -559,11 +645,10 @@ ShowTingTooltip = function(owner, tingList)
         if not tip.tiles[idx] then
             tip.tiles[idx] = CreateTileUI(tip.cont, 22, 32, card, false)
         else
-            tip.tiles[idx]:Show()
-            for _, child in ipairs({tip.tiles[idx]:GetRegions()}) do
-                if child.SetText then SetTileText(child, card) end
-            end
+            UpdateTileUI(tip.tiles[idx], 22, 32, card, false)
         end
+        if tip.tiles[idx].ClearAllPoints then tip.tiles[idx]:ClearAllPoints() end
+        tip.tiles[idx]:Show()
         tip.tiles[idx]:SetPoint("LEFT", (idx-1)*25, 0)
     end
 
@@ -596,7 +681,6 @@ RefreshTable = function()
         local discCont = f.PlayerAreas[i].discards
         local meldCont = f.PlayerAreas[i].melds
 
-        for _, child in ipairs({meldCont:GetChildren()}) do child:Hide() end
         local meldsGroups = {}
         if getn(p.melds) > 0 then
             local j = 1
@@ -610,10 +694,11 @@ RefreshTable = function()
             end
         end
 
+        local meldTileIndex = 1
         for gIdx, group in ipairs(meldsGroups) do
             for iIdx, card in ipairs(group) do
                 local sizeW, sizeH = 26, 38
-                local tile = CreateTileUI(meldCont, sizeW, sizeH, card, false)
+                local tile = AcquireTileUI(meldCont, "melds", meldTileIndex, sizeW, sizeH, card, false)
                 if i == 1 then
                     local groupOffset = (gIdx - 1) * (sizeW * 3 + 10)
                     tile:SetPoint("BOTTOMLEFT", groupOffset + (iIdx-1)*(sizeW+1), 0)
@@ -627,10 +712,11 @@ RefreshTable = function()
                     local groupY = (gIdx - 1) * (sizeH + 8)
                     tile:SetPoint("BOTTOMLEFT", (iIdx-1)*(sizeW+1), groupY)
                 end
+                meldTileIndex = meldTileIndex + 1
             end
         end
+        HideTilePool(meldCont, "melds", meldTileIndex)
 
-        for _, child in ipairs({handCont:GetChildren()}) do child:Hide() end
         local handSize = getn(p.hand)
         local player1TingMap = {}
         if i == 1 and turn == 1 and math.mod(handSize, 3) == 2 then
@@ -647,27 +733,32 @@ RefreshTable = function()
             local tileTingList = player1TingMap[tileIndex]
             local isLastDraw = (tileIndex == handSize and math.mod(handSize, 3) == 2)
             if i == 1 then
-                local hitbox = CreateFrame("Button", nil, handCont)
+                local hitbox = AcquireHandTile(handCont, tileIndex)
                 SetFrameSize(hitbox, 35, 55)
                 local baseX = (tileIndex - 1) * 38 + (isLastDraw and 15 or 0)
+                if hitbox.ClearAllPoints then hitbox:ClearAllPoints() end
                 hitbox:SetPoint("BOTTOMLEFT", baseX, 0)
-                local visual = CreateFrame("Frame", nil, hitbox)
-                SetFrameSize(visual, 35, 55); visual:SetPoint("BOTTOMLEFT", 0, 0)
+                local visual = hitbox.visual
+                SetFrameSize(visual, 35, 55)
+                if visual.ClearAllPoints then visual:ClearAllPoints() end
+                visual:SetPoint("BOTTOMLEFT", 0, 0)
                 visual:SetBackdrop({bgFile="Interface\\ChatFrame\\ChatFrameBackground", edgeFile="Interface\\Buttons\\WHITE8X8", edgeSize=isLastDraw and 2 or 1})
                 visual:SetBackdropColor(1,1,1,1); visual:SetBackdropBorderColor(unpack(isLastDraw and {1,0.8,0,1} or {0,0,0,1}))
-                local txt = visual:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-                txt:SetPoint("CENTER", 0, 0); if txt.SetSpacing then txt:SetSpacing(-1) end; SetTileText(txt, tileCard)
+                visual:SetAlpha(1)
+                SetTileText(hitbox.tileText, tileCard)
+                hitbox:Show()
 
                 if tileTingList then
-                    local tingBox = CreateFrame("Frame", nil, visual)
-                    SetFrameSize(tingBox, 18, 18); tingBox:SetPoint("TOPRIGHT", 2, 2)
-                    tingBox:SetBackdrop({bgFile="Interface\\ChatFrame\\ChatFrameBackground", edgeFile="Interface\\Buttons\\WHITE8X8", edgeSize=1})
-                    tingBox:SetBackdropColor(0,0,0,0.6); tingBox:SetBackdropBorderColor(0,1,0,1)
-                    local tingIcon = tingBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-                    tingIcon:SetPoint("CENTER", 0, 0); tingIcon:SetText("|cff00ff00听|r")
+                    hitbox.tingBox:Show()
+                else
+                    hitbox.tingBox:Hide()
                 end
 
+                hitbox:SetScript("OnEnter", nil)
+                hitbox:SetScript("OnLeave", nil)
+                hitbox:SetScript("OnClick", nil)
                 if gameState == "PLAYING" and turn == 1 and math.mod(handSize, 3) == 2 then
+                    hitbox:EnableMouse(true)
                     hitbox:SetScript("OnEnter", function()
                         visual:SetPoint("BOTTOMLEFT", 0, 12)
                         if tileTingList then ShowTingTooltip(hitbox, tileTingList) end
@@ -679,34 +770,80 @@ RefreshTable = function()
                     hitbox:SetScript("OnClick", function()
                         ClearActions()
                         if f.TingTip then f.TingTip:Hide() end
-                        local removed = table.remove(p.hand, tileIndex); lastDiscard = removed; table.insert(p.discards, removed)
+                        local removed = table.remove(p.hand, tileIndex); lastDiscard = removed; lastDiscardSeat = 1; table.insert(p.discards, removed)
                         PlayMahjongSound()
-                        SortHand(p.hand); gameState = "WAITING"; RefreshTable(); After(0.8, function() EvaluateTurn(1) end)
+                        SortHand(p.hand); gameState = "WAITING"; RefreshTable(); After(0.35, function() EvaluateTurn(1) end)
                     end)
                 else visual:SetAlpha(0.7); hitbox:EnableMouse(false) end
             elseif i == 3 then
                 local showCard = not COVER_AI_HAND or revealWinnerHand[i]
-                local tile = CreateTileUI(handCont, 22, 32, showCard and tileCard or nil, not showCard, isLastDraw)
+                local tile = AcquireTileUI(handCont, "aiHand", tileIndex, 22, 32, showCard and tileCard or nil, not showCard, isLastDraw)
                 tile:SetPoint("TOPRIGHT", -((tileIndex-1)*24 + (isLastDraw and 10 or 0)), 0)
             elseif i == 2 then
                 local showCard = not COVER_AI_HAND or revealWinnerHand[i]
-                local tile = CreateTileUI(handCont, 32, 22, showCard and tileCard or nil, not showCard, isLastDraw, nil, true)
+                local tile = AcquireTileUI(handCont, "aiHand", tileIndex, 32, 22, showCard and tileCard or nil, not showCard, isLastDraw, nil, true)
                 tile:SetPoint("BOTTOMLEFT", 0, ((tileIndex-1)*24 + (isLastDraw and 10 or 0)))
             elseif i == 4 then
                 local showCard = not COVER_AI_HAND or revealWinnerHand[i]
-                local tile = CreateTileUI(handCont, 32, 22, showCard and tileCard or nil, not showCard, isLastDraw, nil, true)
+                local tile = AcquireTileUI(handCont, "aiHand", tileIndex, 32, 22, showCard and tileCard or nil, not showCard, isLastDraw, nil, true)
                 tile:SetPoint("TOPRIGHT", 0, -(tileIndex-1)*24 + (isLastDraw and -10 or 0))
             end
         end
+        if i == 1 then
+            HideHandTiles(handCont, handSize + 1)
+        else
+            HideTilePool(handCont, "aiHand", handSize + 1)
+        end
 
-        for _, child in ipairs({discCont:GetChildren()}) do child:Hide() end
         for idx, card in ipairs(p.discards) do
             local row, col = math.floor((idx-1) / 6), math.mod((idx-1), 6)
-            local isLatest = (idx == getn(p.discards) and card == lastDiscard)
-            local tile = CreateTileUI(discCont, 25, 38, card, false, isLatest, {1, 0.2, 0.2, 1})
+            local isLatest = (i == lastDiscardSeat and idx == getn(p.discards) and card == lastDiscard)
+            local tile = AcquireTileUI(discCont, "discards", idx, 25, 38, card, false, isLatest, {1, 0.2, 0.2, 1})
             tile:SetPoint("TOPLEFT", col*27, -row*40)
         end
+        HideTilePool(discCont, "discards", getn(p.discards) + 1)
     end
+end
+
+
+local EnsureActionButton
+
+EnsureActionButton = function(panel, key)
+    if not f.ActionButtons then f.ActionButtons = {} end
+    if f.ActionButtons[key] then return f.ActionButtons[key] end
+
+    local btn = CreateFrame("Button", nil, panel)
+    SetFrameSize(btn, 65, 35)
+    btn:SetBackdrop({
+        bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
+        edgeSize = 1,
+    })
+    btn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+    btn:SetBackdropBorderColor(1, 0.82, 0, 1)
+    btn.text = btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    btn.text:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    btn:EnableMouse(false)
+    if btn.SetAlpha then btn:SetAlpha(0) end
+    btn:Hide()
+    btn:SetScript("OnMouseDown", function()
+        btn:SetBackdropColor(0.28, 0.22, 0.08, 1)
+    end)
+    btn:SetScript("OnMouseUp", function()
+        if f.ActionBusy then return end
+        f.ActionBusy = true
+        local actionFunc = btn.actionFunc
+        btn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+        btn:EnableMouse(false)
+        After(0.05, function()
+            ClearActions()
+            if actionFunc then actionFunc() end
+            f.ActionBusy = false
+        end)
+    end)
+
+    f.ActionButtons[key] = btn
+    return btn
 end
 
 
@@ -717,75 +854,55 @@ ShowActions = function(actions, currentTurnSeat, isSelfDraw)
     end
     f.ActionPanel:SetPoint("BOTTOM", 0, 160)
 
-    local ap = f.ActionPanel; for _, child in ipairs({ap:GetChildren()}) do child:Hide() end; ap:Show()
+    local ap = f.ActionPanel
+    ClearActions()
+    f.ActionBusy = false
+    if ap.SetAlpha then ap:SetAlpha(1) end
+    ap:Show()
     PlayAddonSound("Interface\\AddOns\\MaJiang\\beep.ogg")
     local x, sortedNames = 0, {"Hu", "Kong", "Pong", "Chow"}
     for _, name in ipairs(sortedNames) do
         if actions[name] then
             local actionName = name
-            local actionFunc = actions[actionName]
-            local btn = CreateFrame("Button", nil, ap)
-            SetFrameSize(btn, 65, 35)
+            local btn = EnsureActionButton(ap, actionName)
+            if btn.ClearAllPoints then btn:ClearAllPoints() end
             btn:SetPoint("CENTER", ap, "CENTER", x, 0)
-            btn:SetBackdrop({
-                bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
-                edgeFile = "Interface\\Buttons\\WHITE8X8",
-                edgeSize = 1,
-            })
             btn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
-            btn:SetBackdropBorderColor(1, 0.82, 0, 1)
-            btn.text = btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            btn.text:SetPoint("CENTER", btn, "CENTER", 0, 0)
             local label = actionText[actionName] or actionName
             btn.text:SetText(actionName == "Hu" and "|cffff0000" .. label .. "|r" or label)
+            btn.actionFunc = actions[actionName]
+            if btn.SetAlpha then btn:SetAlpha(1) end
             btn:EnableMouse(true)
-            btn:SetScript("OnMouseDown", function() btn:SetBackdropColor(0.28, 0.22, 0.08, 1) end)
-            btn:SetScript("OnMouseUp", function()
-                btn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
-                btn:EnableMouse(false)
-                After(0.01, function()
-                    ClearActions()
-                    actionFunc()
-                end)
-            end)
+            btn:Show()
             x = x + 75
         end
     end
     local passSeat = currentTurnSeat
-    local pass = CreateFrame("Button", nil, ap)
-    SetFrameSize(pass, 65, 35)
+    local pass = EnsureActionButton(ap, "Pass")
+    if pass.ClearAllPoints then pass:ClearAllPoints() end
     pass:SetPoint("CENTER", ap, "CENTER", x, 0)
-    pass:SetBackdrop({
-        bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
-        edgeFile = "Interface\\Buttons\\WHITE8X8",
-        edgeSize = 1,
-    })
     pass:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
-    pass:SetBackdropBorderColor(1, 0.82, 0, 1)
-    pass.text = pass:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    pass.text:SetPoint("CENTER", pass, "CENTER", 0, 0)
     pass.text:SetText("|cffffd100过|r")
+    pass.actionFunc = function()
+        if not isSelfDraw then DrawTile((math.mod(passSeat, 4)) + 1) end
+    end
+    if pass.SetAlpha then pass:SetAlpha(1) end
     pass:EnableMouse(true)
-    pass:SetScript("OnMouseDown", function() pass:SetBackdropColor(0.28, 0.22, 0.08, 1) end)
-    pass:SetScript("OnMouseUp", function()
-        pass:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
-        pass:EnableMouse(false)
-        After(0.01, function()
-            ClearActions()
-            if not isSelfDraw then DrawTile((math.mod(passSeat, 4)) + 1) end
-        end)
-    end)
+    pass:Show()
 end
 
 ClearActions = function()
     if not f.ActionPanel then return end
-    for _, child in ipairs({f.ActionPanel:GetChildren()}) do
-        child:EnableMouse(false)
-        child:SetScript("OnMouseDown", nil)
-        child:SetScript("OnMouseUp", nil)
-        child:Hide()
+    if f.ActionButtons then
+        for _, child in pairs(f.ActionButtons) do
+            child.actionFunc = nil
+            child:EnableMouse(false)
+            if child.text then child.text:SetText("") end
+            child:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+            if child.SetAlpha then child:SetAlpha(0) end
+        end
     end
-    f.ActionPanel:Hide()
+    if f.ActionPanel.SetAlpha then f.ActionPanel:SetAlpha(0) end
 end
 
 
@@ -819,13 +936,14 @@ EvaluateTurn = function(fromSeat)
             local chowTiles = (nextSeat == s) and CanChow(p.hand, lastDiscard)
             if s == 1 then
                 local acts = {}
-                if count == 3 then acts["Kong"] = function() table.remove(players[fromSeat].discards); for j=1,3 do for k,v in ipairs(p.hand) do if v==lastDiscard then table.remove(p.hand, k) break end end end; for j=1,4 do table.insert(p.melds, lastDiscard) end; PlayMahjongSound(); DrawTile(1) end end
+                if count == 3 then acts["Kong"] = function() table.remove(players[fromSeat].discards); lastDiscardSeat = nil; for j=1,3 do for k,v in ipairs(p.hand) do if v==lastDiscard then table.remove(p.hand, k) break end end end; for j=1,4 do table.insert(p.melds, lastDiscard) end; PlayMahjongSound(); DrawTile(1) end end
                 if count >= 2 then
-                    acts["Pong"] = function() table.remove(players[fromSeat].discards); for j=1,2 do for k,v in ipairs(p.hand) do if v==lastDiscard then table.remove(p.hand, k) break end end end; for j=1,3 do table.insert(p.melds, lastDiscard) end; PlayMahjongSound(); turn=1; gameState="PLAYING"; SortHand(p.hand); RefreshTable() end
+                    acts["Pong"] = function() table.remove(players[fromSeat].discards); lastDiscardSeat = nil; for j=1,2 do for k,v in ipairs(p.hand) do if v==lastDiscard then table.remove(p.hand, k) break end end end; for j=1,3 do table.insert(p.melds, lastDiscard) end; PlayMahjongSound(); turn=1; gameState="PLAYING"; SortHand(p.hand); RefreshTable() end
                 end
                 if chowTiles then
                     acts["Chow"] = function()
                         table.remove(players[fromSeat].discards)
+                        lastDiscardSeat = nil
                         for _, tile in ipairs(chowTiles) do
                             if tile ~= lastDiscard then
                                 for k,v in ipairs(p.hand) do if v == tile then table.remove(p.hand, k) break end end
@@ -839,12 +957,12 @@ EvaluateTurn = function(fromSeat)
                     ShowActions(acts, fromSeat, false); return
                 end
             elseif count >= 2 then
-                local isGang = (count == 3); table.remove(players[fromSeat].discards); local rc = isGang and 3 or 2
+                local isGang = (count == 3); table.remove(players[fromSeat].discards); lastDiscardSeat = nil; local rc = isGang and 3 or 2
                 for j=1, rc do for k,v in ipairs(p.hand) do if v==lastDiscard then table.remove(p.hand, k) break end end end
                 for j=1, (isGang and 4 or 3) do table.insert(p.melds, lastDiscard) end
                 PlayMahjongSound()
                 turn = s; gameState = "PLAYING"; SortHand(p.hand); RefreshTable()
-                if isGang then DrawTile(s) else After(1.2, function() if gameState ~= "PLAYING" then return end; local disc = table.remove(p.hand, getn(p.hand)); lastDiscard = disc; table.insert(p.discards, disc); PlayMahjongSound(); SortHand(p.hand); RefreshTable(); After(0.8, function() EvaluateTurn(s) end) end) end
+                if isGang then DrawTile(s) else After(0.55, function() if gameState ~= "PLAYING" then return end; local disc = table.remove(p.hand, getn(p.hand)); lastDiscard = disc; lastDiscardSeat = s; table.insert(p.discards, disc); PlayMahjongSound(); SortHand(p.hand); RefreshTable(); After(0.35, function() EvaluateTurn(s) end) end) end
                 return
             end
         end
@@ -897,7 +1015,7 @@ DrawTile = function(seat)
         end
     end
     if seat ~= 1 then
-        After(1.2, function()
+        After(0.55, function()
             if gameState ~= "PLAYING" then return end
             if IsWin(players[seat].hand) then
                 gameState = "FINISHED"
@@ -933,11 +1051,12 @@ DrawTile = function(seat)
                 end
             end
             lastDiscard = discardCard
+            lastDiscardSeat = seat
             table.insert(players[seat].discards, discardCard)
             PlayMahjongSound()
             SortHand(players[seat].hand)
             RefreshTable()
-            After(0.8, function() EvaluateTurn(seat) end)
+            After(0.35, function() EvaluateTurn(seat) end)
         end)
     end
 end
@@ -978,6 +1097,8 @@ f.StartBtn:SetScript("OnMouseUp", function()
     for i=getn(deck), 2, -1 do local j=math.random(i); deck[i], deck[j] = deck[j], deck[i] end
     players = {}
     revealWinnerHand = {}
+    lastDiscard = nil
+    lastDiscardSeat = nil
     for i=1,4 do
         players[i] = {name=roleNames[i], hand={}, discards={}, melds={}}
         for j=1,13 do table.insert(players[i].hand, table.remove(deck, 1)) end
