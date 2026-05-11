@@ -2,6 +2,6 @@
 ## Title: MaJiang麻将
 ## Notes: MaJiang麻将
 ## Author: Shenmi Digua
-## Version: 0.2-turtle
+## Version: 0.3-turtle
 
 MaJiang.lua

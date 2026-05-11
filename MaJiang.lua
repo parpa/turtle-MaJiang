@@ -756,6 +756,15 @@ RefreshTable = function()
         local meldTileIndex = 1
         local meldGroupOffset = 0
         local meldGroupY = 0
+        if i== 3 then
+            meldGroupOffset = meldGroupOffset - 37
+        end
+        if (i == 1 or i == 3) and getn(meldsGroups) >= 3 then
+            for shiftIdx = 1, getn(meldsGroups) - 2 do
+                local firstGroupSize = getn(meldsGroups[shiftIdx])
+                meldGroupOffset = meldGroupOffset - (firstGroupSize * (26 + 1) + 10)
+            end
+        end
         for gIdx, group in ipairs(meldsGroups) do
             local sizeW, sizeH = 26, 38
             for iIdx, card in ipairs(group) do
