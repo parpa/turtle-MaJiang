@@ -87,7 +87,9 @@ local WIND_COLORS = {
 local deck, players, turn, lastDiscard, lastDiscardSeat = {}, {}, 0, nil, nil
 local gameState = "IDLE"
 local revealWinnerHand = {}
-local ShowActions, ClearActions, EvaluateTurn, DrawTile
+local ShowActions, ClearActions, EvaluateTurn, DrawTile, ShowStartButton, HideStartButton
+local CheckRobKong
+local PerformAddedKong
 local roleNames = {"我", "下家", "对家", "上家"}
 local actionText = { Hu = "胡", Kong = "杠", Pong = "碰", Chow = "吃" }
 
@@ -263,6 +265,63 @@ CanKong = function(hand)
         end
     end
     return nil
+end
+
+
+local RemoveOneTile
+
+RemoveOneTile = function(hand, card)
+    for idx, value in ipairs(hand) do
+        if value == card then
+            table.remove(hand, idx)
+            return true
+        end
+    end
+    return false
+end
+
+
+local CanAddedKong
+
+CanAddedKong = function(hand, melds)
+    local handCounts = {}
+    for _, card in ipairs(hand) do
+        handCounts[card] = (handCounts[card] or 0) + 1
+    end
+
+    local idx = 1
+    while idx <= getn(melds) do
+        local card = melds[idx]
+        if card and idx + 3 <= getn(melds) and melds[idx + 1] == card and melds[idx + 2] == card and melds[idx + 3] == card then
+            idx = idx + 4
+        elseif card and idx + 2 <= getn(melds) and melds[idx + 1] == card and melds[idx + 2] == card then
+            if handCounts[card] and handCounts[card] > 0 then
+                return card
+            end
+            idx = idx + 3
+        else
+            idx = idx + 3
+        end
+    end
+    return nil
+end
+
+
+local UpgradePongToKong
+
+UpgradePongToKong = function(melds, card)
+    local idx = 1
+    while idx <= getn(melds) do
+        if idx + 3 <= getn(melds) and melds[idx] == melds[idx + 1] and melds[idx] == melds[idx + 2] and melds[idx] == melds[idx + 3] then
+            idx = idx + 4
+        elseif idx + 2 <= getn(melds) and melds[idx] == card and melds[idx + 1] == card and melds[idx + 2] == card then
+            table.insert(melds, idx + 3, card)
+            return true
+        else
+            idx = idx + 3
+        end
+    end
+    return false
 end
 local CalculateSuitSetsTatsu
 
@@ -672,7 +731,7 @@ RefreshTable = function()
     else
         f.WallText:SetText("|cffff0000流  局|r")
         SetTextScale(f.WallText, 2)
-        f.StartBtn:Show()
+        ShowStartButton()
     end
 
     for i = 1, 4 do
@@ -695,24 +754,27 @@ RefreshTable = function()
         end
 
         local meldTileIndex = 1
+        local meldGroupOffset = 0
+        local meldGroupY = 0
         for gIdx, group in ipairs(meldsGroups) do
+            local sizeW, sizeH = 26, 38
             for iIdx, card in ipairs(group) do
-                local sizeW, sizeH = 26, 38
                 local tile = AcquireTileUI(meldCont, "melds", meldTileIndex, sizeW, sizeH, card, false)
                 if i == 1 then
-                    local groupOffset = (gIdx - 1) * (sizeW * 3 + 10)
-                    tile:SetPoint("BOTTOMLEFT", groupOffset + (iIdx-1)*(sizeW+1), 0)
+                    tile:SetPoint("BOTTOMLEFT", meldGroupOffset + (iIdx-1)*(sizeW+1), 0)
                 elseif i == 2 then
-                    local groupY = (gIdx - 1) * (sizeH + 8)
-                    tile:SetPoint("TOPLEFT", (iIdx-1)*(sizeW+1), -groupY)
+                    tile:SetPoint("TOPLEFT", (iIdx-1)*(sizeW+1), -meldGroupY)
                 elseif i == 3 then
-                    local groupOffset = (gIdx - 1) * (sizeW * 3 + 10)
-                    tile:SetPoint("TOPRIGHT", -(groupOffset + (iIdx-1)*(sizeW+1)), 0)
+                    tile:SetPoint("TOPRIGHT", -(meldGroupOffset + (iIdx-1)*(sizeW+1)), 0)
                 elseif i == 4 then
-                    local groupY = (gIdx - 1) * (sizeH + 8)
-                    tile:SetPoint("BOTTOMLEFT", (iIdx-1)*(sizeW+1), groupY)
+                    tile:SetPoint("BOTTOMLEFT", (iIdx-1)*(sizeW+1), meldGroupY)
                 end
                 meldTileIndex = meldTileIndex + 1
+            end
+            if i == 1 or i == 3 then
+                meldGroupOffset = meldGroupOffset + getn(group) * (sizeW + 1) + 10
+            else
+                meldGroupY = meldGroupY + sizeH + 8
             end
         end
         HideTilePool(meldCont, "melds", meldTileIndex)
@@ -847,7 +909,7 @@ EnsureActionButton = function(panel, key)
 end
 
 
-ShowActions = function(actions, currentTurnSeat, isSelfDraw)
+ShowActions = function(actions, currentTurnSeat, isSelfDraw, passFunc)
     if not f.ActionPanel then
         f.ActionPanel = CreateFrame("Frame", nil, f)
         SetFrameSize(f.ActionPanel, 400, 50)
@@ -883,7 +945,7 @@ ShowActions = function(actions, currentTurnSeat, isSelfDraw)
     pass:SetPoint("CENTER", ap, "CENTER", x, 0)
     pass:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
     pass.text:SetText("|cffffd100过|r")
-    pass.actionFunc = function()
+    pass.actionFunc = passFunc or function()
         if not isSelfDraw then DrawTile((math.mod(passSeat, 4)) + 1) end
     end
     if pass.SetAlpha then pass:SetAlpha(1) end
@@ -906,6 +968,48 @@ ClearActions = function()
 end
 
 
+CheckRobKong = function(kongSeat, kongCard, passFunc)
+    for s = 1, 4 do
+        if s ~= kongSeat then
+            local winHand = {unpack(players[s].hand)}
+            table.insert(winHand, kongCard)
+            if IsWin(winHand) then
+                gameState = "FINISHED"
+                lastDiscard = kongCard
+                lastDiscardSeat = kongSeat
+                if s == 1 then
+                    ShowActions({["Hu"] = function()
+                        f.WallText:SetText("|cffff0000抢杠胡 !|r")
+                        SetTextScale(f.WallText, 2)
+                        RefreshTable()
+                        After(1, function() ShowStartButton() end)
+                    end}, kongSeat, false, passFunc)
+                else
+                    revealWinnerHand[s] = true
+                    f.WallText:SetText("|cffff0000" .. players[s].name .. " 抢杠胡!|r")
+                    SetTextScale(f.WallText, 2)
+                    RefreshTable()
+                    After(1, function() ShowStartButton() end)
+                end
+                return true
+            end
+        end
+    end
+    return false
+end
+
+
+PerformAddedKong = function(seat, kongCard)
+    if RemoveOneTile(players[seat].hand, kongCard) then
+        if not UpgradePongToKong(players[seat].melds, kongCard) then
+            table.insert(players[seat].melds, kongCard)
+        end
+    end
+    PlayMahjongSound()
+    DrawTile(seat)
+end
+
+
 EvaluateTurn = function(fromSeat)
     local nextSeat = (math.mod(fromSeat, 4)) + 1
     local getCount
@@ -921,14 +1025,14 @@ EvaluateTurn = function(fromSeat)
                         f.WallText:SetText("|cffff0000胡  了 !|r")
                         SetTextScale(f.WallText, 2)
                         RefreshTable()
-                        After(1, function() f.StartBtn:Show() end)
+                        After(1, function() ShowStartButton() end)
                     end}, fromSeat, false)
                 else
                     revealWinnerHand[s] = true
                     f.WallText:SetText("|cffff0000" .. p.name .. " 胡了!|r")
                     SetTextScale(f.WallText, 2)
                     RefreshTable()
-                    After(1, function() f.StartBtn:Show() end)
+                    After(1, function() ShowStartButton() end)
                 end
                 return
             end
@@ -975,7 +1079,7 @@ DrawTile = function(seat)
         gameState = "FINISHED"
         f.WallText:SetText("|cffff0000流  局|r")
         RefreshTable()
-        f.StartBtn:Show()
+        ShowStartButton()
         return
     end
     local tile = table.remove(deck, 1); table.insert(players[seat].hand, tile)
@@ -988,22 +1092,25 @@ DrawTile = function(seat)
                 f.WallText:SetText("|cffff0000自  摸 !|r")
                 SetTextScale(f.WallText, 2)
                 RefreshTable()
-                After(1, function() f.StartBtn:Show() end)
+                After(1, function() ShowStartButton() end)
             end
         end
-        local kongCard = CanKong(players[1].hand)
+        local concealedKongCard = CanKong(players[1].hand)
+        local addedKongCard = CanAddedKong(players[1].hand, players[1].melds)
+        local kongCard = concealedKongCard or addedKongCard
         if kongCard then
             actions["Kong"] = function()
-                for i = 1, 4 do
-                    for j, v in ipairs(players[1].hand) do
-                        if v == kongCard then
-                            table.remove(players[1].hand, j)
-                            break
-                        end
+                if concealedKongCard then
+                    for i = 1, 4 do
+                        RemoveOneTile(players[1].hand, kongCard)
                     end
-                end
-                for i = 1, 4 do
-                    table.insert(players[1].melds, kongCard)
+                    for i = 1, 4 do
+                        table.insert(players[1].melds, kongCard)
+                    end
+                else
+                    if CheckRobKong(1, kongCard) then return end
+                    PerformAddedKong(1, kongCard)
+                    return
                 end
                 PlayMahjongSound()
                 DrawTile(1)
@@ -1023,21 +1130,24 @@ DrawTile = function(seat)
                 f.WallText:SetText("|cffff0000" .. players[seat].name .. " 自摸!|r")
                 SetTextScale(f.WallText, 2)
                 RefreshTable()
-                After(1, function() f.StartBtn:Show() end)
+                After(1, function() ShowStartButton() end)
                 return
             end
-            local kongCard = CanKong(players[seat].hand)
+            local concealedKongCard = CanKong(players[seat].hand)
+            local addedKongCard = CanAddedKong(players[seat].hand, players[seat].melds)
+            local kongCard = concealedKongCard or addedKongCard
             if kongCard then
-                for i = 1, 4 do
-                    for j, v in ipairs(players[seat].hand) do
-                        if v == kongCard then
-                            table.remove(players[seat].hand, j)
-                            break
-                        end
+                if concealedKongCard then
+                    for i = 1, 4 do
+                        RemoveOneTile(players[seat].hand, kongCard)
                     end
-                end
-                for i = 1, 4 do
-                    table.insert(players[seat].melds, kongCard)
+                    for i = 1, 4 do
+                        table.insert(players[seat].melds, kongCard)
+                    end
+                else
+                    if CheckRobKong(seat, kongCard, function() PerformAddedKong(seat, kongCard) end) then return end
+                    PerformAddedKong(seat, kongCard)
+                    return
                 end
                 PlayMahjongSound()
                 DrawTile(seat)
@@ -1070,8 +1180,8 @@ f.StatusText = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge"); f.Stat
 f.WallText = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge"); f.WallText:SetPoint("CENTER", 0, 0)
 -- 开始按钮：自绘按钮，避免旧客户端模板/OnClick 兼容问题
 f.StartBtn = CreateFrame("Button", nil, f)
-SetFrameSize(f.StartBtn, 140, 40)
-f.StartBtn:SetPoint("CENTER", f, "CENTER", 0, -60)
+SetFrameSize(f.StartBtn, 118, 39)
+f.StartBtn:SetPoint("CENTER", f, "CENTER", 0, -50)
 f.StartBtn:SetBackdrop({
     bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
     edgeFile = "Interface\\Buttons\\WHITE8X8",
@@ -1086,12 +1196,23 @@ f.StartBtn:SetFrameStrata("DIALOG")
 f.StartBtn:SetFrameLevel(f:GetFrameLevel() + 20)
 f.StartBtn:EnableMouse(true)
 f.StartBtn:RegisterForClicks("LeftButtonUp")
+ShowStartButton = function()
+    f.StartBtn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+    if f.StartBtn.SetAlpha then f.StartBtn:SetAlpha(1) end
+    f.StartBtn:EnableMouse(true)
+    f.StartBtn:Show()
+end
+HideStartButton = function()
+    f.StartBtn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
+    f.StartBtn:EnableMouse(false)
+    if f.StartBtn.SetAlpha then f.StartBtn:SetAlpha(0) else f.StartBtn:Hide() end
+end
 f.StartBtn:SetScript("OnMouseDown", function()
     f.StartBtn:SetBackdropColor(0.28, 0.22, 0.08, 1)
 end)
 f.StartBtn:SetScript("OnMouseUp", function()
     f.StartBtn:SetBackdropColor(0.12, 0.12, 0.12, 0.95)
-    f.StartBtn:Hide(); SetTextScale(f.WallText, 1); f.WallText:SetText(""); deck = {}
+    HideStartButton(); SetTextScale(f.WallText, 1); f.WallText:SetText(""); deck = {}
     for _, t in ipairs({'W', 'T', 'S'}) do for i=1,9 do for j=1,4 do table.insert(deck, i..t) end end end
     for i=1,7 do for j=1,4 do table.insert(deck, i.."F") end end
     for i=getn(deck), 2, -1 do local j=math.random(i); deck[i], deck[j] = deck[j], deck[i] end
